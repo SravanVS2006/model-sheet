@@ -7,7 +7,7 @@ Write a biological model as a plain **model sheet** (a Python dict). `modelsheet
 ## Quick start (Google Colab, one cell)
 ```python
 import subprocess, sys
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/YOUR-USERNAME/modelsheet@v0.1.0"])
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/SravanVS2006/modelsheet@v0.1.0"])
 from modelsheet import run
 run(SHEET)          # SHEET: see examples/colab_two_part_demo.py
 ```
