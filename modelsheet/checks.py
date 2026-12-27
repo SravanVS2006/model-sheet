@@ -22,6 +22,8 @@ from scipy.linalg import null_space
 
 from .core import parse_expression
 
+ABS_FLOOR = 1e-15   # absolute floor in trajectory comparisons: small enough that a species near 1e-13 is still checked
+
 CheckResult = namedtuple("CheckResult", "name status detail")
 
 NOTICE = ("NOTICE: these checks show the model is internally consistent with the sheet. "
@@ -63,7 +65,7 @@ def reference_rhs(norm, state):
 
 
 def reference_solve(norm, times):
-    """Independent solve from norm only (scipy Radau, rtol 1e-11, atol 1e-14) -> {species_id: np.ndarray}."""
+    """Independent solve from norm only (scipy Radau, rtol 1e-11, atol 1e-20 or tighter) -> {species_id: np.ndarray}."""
     times = np.asarray(times, float)
     ids = [s["id"] for s in norm["species"]]
     compiled = _compile(norm)
@@ -74,7 +76,7 @@ def reference_solve(norm, times):
 
     y0 = [s["ic"] for s in norm["species"]]
     sol = solve_ivp(rhs, (min(0.0, times[0]), max(times[-1], 1e-300)), y0, t_eval=times,
-                    method="Radau", rtol=1e-11, atol=1e-14)
+                    method="Radau", rtol=1e-11, atol=min(1e-20, (norm.get("solver") or {}).get("atol", 1e-20)))
     if not sol.success:
         raise RuntimeError(f"reference solve failed: {sol.message}")
     return {i: sol.y[k] for k, i in enumerate(ids)}
@@ -149,18 +151,19 @@ def _read_model(sbml_path):
     return libsbml, doc, doc.getModel()
 
 
-def _new_rr(sbml_path, scale=1.0):
+def _new_rr(sbml_path, scale=1.0, solver=None):
     import roadrunner
+    sv = solver or {"rtol": 1e-10, "atol": 1e-20, "max_steps": 1000000}
     rr = roadrunner.RoadRunner(str(sbml_path))
-    rr.integrator.relative_tolerance = 1e-10 * scale
-    rr.integrator.absolute_tolerance = 1e-14 * scale
-    try: rr.integrator.maximum_num_steps = 1000000
+    rr.integrator.relative_tolerance = sv["rtol"] * scale
+    rr.integrator.absolute_tolerance = sv["atol"] * scale
+    try: rr.integrator.maximum_num_steps = int(sv["max_steps"])
     except Exception: pass
     return rr
 
 
 def _run_rr(norm, sbml_path, scale=1.0):
-    rr = _new_rr(sbml_path, scale)
+    rr = _new_rr(sbml_path, scale, norm.get("solver"))
     sel = ["time"] + [f"[{s['full_name']}]" for s in norm["species"]]
     res = rr.simulate(0, norm["t_end"], norm["points"], selections=sel)
     return {"time": np.array(res[:, 0]), **{s["id"]: np.array(res[:, k + 1]) for k, s in enumerate(norm["species"])}}
@@ -257,7 +260,7 @@ def _c_ic(ctx):
         if sp is None: bad.append(f"{s['full_name']} missing in SBML"); continue
         size = m.getCompartment(sp.getCompartment()).getSize() or 1.0
         v = sp.getInitialConcentration() if sp.isSetInitialConcentration() else sp.getInitialAmount() / size
-        if abs(v - s["ic"]) > 1e-12 + 1e-9 * abs(s["ic"]): bad.append(f"{s['full_name']} sbml={v:g} sheet={s['ic']:g}")
+        if abs(v - s["ic"]) > 1e-30 + 1e-9 * abs(s["ic"]): bad.append(f"{s['full_name']} sbml={v:g} sheet={s['ic']:g}")
     n = len(ctx.norm["species"])
     return ("FAIL", "; ".join(bad[:4])) if bad else ("PASS", f"all {n} initial concentrations equal the sheet (clamped included)")
 
@@ -285,7 +288,7 @@ def _c_count(ctx):
 
 
 def _c_traj(ctx):
-    ratio, sid, diff, allowed = _worst(ctx.norm, ctx.run, ctx.ref, 1e-9, 1e-6)
+    ratio, sid, diff, allowed = _worst(ctx.norm, ctx.run, ctx.ref, ABS_FLOOR, 1e-6)
     return ("PASS" if ratio <= 1 else "FAIL",
             f"worst species {sid}: max|diff|={diff:.2e}, allowed {allowed:.2e} ({len(ctx.run['time'])} times, {len(ctx.norm['species'])} species)")
 
@@ -303,12 +306,15 @@ def _c_rates(ctx):
 def _c_finite(ctx):
     v = np.array([ctx.run[s["id"]] for s in ctx.norm["species"]])
     if not np.all(np.isfinite(v)): return "FAIL", "NaN or inf in the trajectory"
-    return ("PASS" if v.min() >= -1e-9 else "FAIL"), f"all values finite; minimum {v.min():.2e} (limit -1e-9)"
+    bad = [s["id"] for s in ctx.norm["species"]
+           if float(np.min(ctx.run[s["id"]])) < -(1e-9 * float(np.max(np.abs(ctx.run[s["id"]]))) + 1e-18)]
+    return ("PASS" if not bad else "FAIL"), (f"all values finite; most negative value {v.min():.2e} (allowed per species: 1e-9 x its maximum)"
+                                             if not bad else f"negative values beyond the allowance in: {', '.join(bad[:5])}")
 
 
 def _c_conv(ctx):
     tight = _run_rr(ctx.norm, ctx.path, scale=0.1)
-    ratio, sid, diff, allowed = _worst(ctx.norm, ctx.run, tight, 1e-9, 1e-4)
+    ratio, sid, diff, allowed = _worst(ctx.norm, ctx.run, tight, ABS_FLOOR, 1e-4)
     return ("PASS" if ratio <= 1 else "FAIL"), f"tolerances 10x tighter: worst species {sid}: max|diff|={diff:.2e}, allowed {allowed:.2e}"
 
 
@@ -316,7 +322,7 @@ def _c_clamped(ctx):
     cl = [s for s in ctx.norm["species"] if s["clamped"]]
     if not cl: return "SKIP", "no clamped species in this sheet"
     d = [(float(np.max(np.abs(ctx.run[s["id"]] - s["ic"]))), s["id"]) for s in cl]; w = max(d)
-    return ("PASS" if w[0] <= 1e-10 * max(1.0, abs(cl[0]["ic"])) + 1e-12 else "FAIL"), \
+    return ("PASS" if w[0] <= 1e-10 * max(abs(c["ic"]) for c in cl) + 1e-18 else "FAIL"), \
         f"{len(cl)} clamped species; largest change from the sheet value {w[0]:.2e} ({w[1]})"
 
 
@@ -334,7 +340,7 @@ def _c_cons(ctx):
 
 def _c_reload(ctx):
     again = _run_rr(ctx.norm, ctx.path)
-    ratio, sid, diff, allowed = _worst(ctx.norm, again, ctx.run, 1e-9, 1e-9)
+    ratio, sid, diff, allowed = _worst(ctx.norm, again, ctx.run, ABS_FLOOR, 1e-9)
     return ("PASS" if ratio <= 1 else "FAIL"), f"file-integrity check only (same file, same engine): max|diff|={diff:.2e}"
 
 

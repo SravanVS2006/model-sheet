@@ -25,7 +25,7 @@ t("unknown name msg", lambda: raises(lambda: parse_expression("a+b").evaluate({"
 t("complex result", lambda: raises(lambda: parse_expression("(-8)^0.5").evaluate({}),"complex"))
 t("div zero", lambda: raises(lambda: parse_expression("1/0").evaluate({}),"cannot be evaluated"))
 t("to_text roundtrip", lambda: parse_expression(parse_expression("-a^2+b*3").to_text({"a":"A_m"})).evaluate({"A_m":3,"b":2})==-3 or 1/0)
-t("empty / long", lambda: (raises(lambda: parse_expression("  ")), raises(lambda: parse_expression("1+"*300+"1"))))
+t("empty / long", lambda: (raises(lambda: parse_expression("  ")), raises(lambda: parse_expression("1+"*1100+"1"))))
 # lint
 t("example is clean", lambda: [p for p in lint_sheet(E_) if p.level=="error"]==[] or 1/0)
 t("normalize example", lambda: normalize(E_))

@@ -90,12 +90,15 @@ def write_sbml(built, path):
     return path
 
 
-def simulate(norm, sbml_path, rtol=1e-10, atol=1e-14):
+def simulate(norm, sbml_path, rtol=None, atol=None):
     """Fresh RoadRunner from the file. Returns (times, {species_id: array}); t in 0..t_end, norm['points'] points."""
     import roadrunner
     rr = roadrunner.RoadRunner(sbml_path)
-    rr.integrator.relative_tolerance = rtol
-    rr.integrator.absolute_tolerance = atol
+    sv = norm.get("solver") or {"rtol": 1e-10, "atol": 1e-20, "max_steps": 1000000}
+    rr.integrator.relative_tolerance = rtol if rtol is not None else sv["rtol"]
+    rr.integrator.absolute_tolerance = atol if atol is not None else sv["atol"]
+    try: rr.integrator.maximum_num_steps = int(sv["max_steps"])
+    except Exception: pass
     sids = [s["id"] for s in norm["species"]]
     sel = ["time"] + [f"[{sbml_species_id(s)}]" for s in norm["species"]]
     res = rr.simulate(0, norm["t_end"], norm["points"], selections=sel)
