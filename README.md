@@ -7,7 +7,7 @@ Write a biological model as a plain **model sheet** (a Python dict). `modelsheet
 ## Quick start (Google Colab, one cell)
 ```python
 import subprocess, sys
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/SravanVS2006/model-sheet@v0.1.1"])
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/SravanVS2006/model-sheet@v0.1.2"])
 from modelsheet import run
 run(SHEET)          # SHEET: see examples/colab_two_part_demo.py
 ```
@@ -16,7 +16,7 @@ Outputs: SBML (`.xml`), figure (`.pdf`, `.svg`, `.png`), parameter table (`.csv`
 ## What the sheet can say
 Compartments (volume, cell count), species (with initial values, optionally *clamped*), parameters (value, units, source),
 and reactions of kind `massaction`, `general` (formula), `hill`, `michaelis_menten`, `transport` (volume-aware), `sink` (per species).
-Variants switch parts of the model on and off. Formulas allow numbers, names, `+ - * / ^ ( )`, `exp log tanh min max` (natural log).
+Variants switch parts of the model on and off. Formulas allow numbers, names, `+ - * / ^ ( )`, `exp log tanh min max` (natural log). The SBML opens in roadrunner and bioscrape (checked); `min`/`max` are not standard SBML functions, so other tools may not read them.
 Missing parameter values stop the run and are listed with their units. `mode: "demo"` fills them from `demo_values` and watermarks every output.
 
 ## What it does NOT claim

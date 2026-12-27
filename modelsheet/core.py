@@ -16,7 +16,7 @@ Public functions:
   check_sheet(sheet)     -> warnings    raises SheetError listing ALL errors
   normalize(sheet)       -> dict        only "massaction" and "general" reactions; numbers resolved; see normalize()
 """
-import ast, math, re
+import ast, keyword, math, re
 from collections import namedtuple
 
 class SheetError(Exception):
@@ -28,6 +28,12 @@ ALLOWED_FUNCS = {"exp": (math.exp, 1), "log": (math.log, 1), "tanh": (math.tanh,
 TIME_UNITS = ("s", "min", "h")
 CONC_UNITS = ("M", "mM", "uM", "nM", "pM")
 MAX_FORMULA_LEN = 400
+_PY_RESERVED = set(keyword.kwlist) | {"None", "True", "False"}
+# names that SBML's formula reader treats as constants or functions: unsafe as PARAMETER ids
+_SBML_RESERVED = {"pi", "exponentiale", "true", "false", "avogadro", "infinity", "inf", "nan", "notanumber", "time", "abs", "acos", "acosh",
+    "acot", "acoth", "acsc", "acsch", "arccos", "arcsin", "arctan", "asec", "asech", "asin", "asinh", "atan", "atanh", "ceil", "ceiling",
+    "cos", "cosh", "cot", "coth", "csc", "csch", "delay", "exp", "factorial", "floor", "ln", "log", "log10", "max", "min", "piecewise",
+    "pow", "power", "quotient", "rem", "root", "sec", "sech", "sin", "sinh", "sqrt", "tan", "tanh"}
 _ID = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 # ------------------------------------------------------------------ safe formula reader
@@ -60,8 +66,10 @@ class Expr:
             return ALLOWED_FUNCS[n.func.id][0](*[self._ev(a, env) for a in n.args])
         raise SheetError("internal: unexpected node")
 
-    def to_text(self, rename=None):
-        """Fully parenthesised text using ^ for powers (unambiguous for SBML). rename: {name: new_name}."""
+    def to_text(self, rename=None, sbml=False):
+        """Fully parenthesised text using ^ for powers (unambiguous for SBML). rename: {name: new_name}.
+        sbml=True writes the forms every SBML reader understands: natural log as ln(), tanh(a) as 1-2/(exp(2*a)+1)
+        (the same function; stable for large |a|; bioscrape cannot read tanh)."""
         rename = rename or {}
         def em(n):
             if isinstance(n, ast.Constant): return repr(n.value)
@@ -70,7 +78,10 @@ class Expr:
             if isinstance(n, ast.BinOp):
                 op = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.Pow: "^"}[type(n.op)]
                 return f"({em(n.left)}{op}{em(n.right)})"
-            return f"{n.func.id}({', '.join(em(a) for a in n.args)})"
+            fn, args = n.func.id, [em(a) for a in n.args]
+            if sbml and fn == "log": fn = "ln"
+            if sbml and fn == "tanh": return f"(1-2/(exp(2*{args[0]})+1))"
+            return f"{fn}({', '.join(args)})"
         return em(self._tree)
 
 def parse_expression(text):
@@ -190,12 +201,15 @@ def lint_sheet(sheet):
             i = s.get("id")
             if not isinstance(i, str) or not _ID.match(i): add("error", "SPECIES_ID", f"species id {i!r} is not a valid name"); continue
             if i == "time": add("error", "SPECIES_TIME", "a species may not be called 'time' (collides with the SBML time symbol)")
+            if i in _PY_RESERVED: add("error", "RESERVED_WORD", f"'{i}' is a reserved word and cannot be a species id; rename it (for example '{i}_x')")
             if i in ALLOWED_FUNCS: add("error", "SPECIES_FUNC", f"species id '{i}' is a function name")
             if s.get("compartment") not in comps: add("error", "SPECIES_COMP", f"species '{i}' is in unknown compartment {s.get('compartment')!r}")
             if s.get("role", "state") not in ("state", "clamped"): add("error", "ROLE", f"species '{i}': role must be 'state' or 'clamped'")
             if s.get("ic") is None: add("error", "IC_MISSING", f"species '{i}' has no initial value (ic)")
         dup = {i for i in ids if ids.count(i) > 1}
         for i in dup: add("error", "SPECIES_DUP", f"species id '{i}' appears more than once")
+        for cn in comps:
+            if cn not in {s.get("compartment") for s in sp}: add("warning", "COMP_EMPTY", f"compartment '{cn}' holds no species (it is left out of the model)")
         full = [_full_name(s) for s in sp if isinstance(s.get("id"), str)]
         for f in {f for f in full if full.count(f) > 1}: add("error", "SPECIES_COLLIDE", f"two species map to the same model name '{f}'")
         pars = _params(sheet)
@@ -203,6 +217,9 @@ def lint_sheet(sheet):
             if not _ID.match(pid): add("error", "PARAM_ID", f"parameter id {pid!r} is not a valid name")
             if pid in ids: add("error", "PARAM_CLASH", f"'{pid}' is used as both a species and a parameter")
             if pid in ALLOWED_FUNCS: add("error", "PARAM_FUNC", f"parameter id '{pid}' is a function name")
+            if pid in _PY_RESERVED: add("error", "RESERVED_WORD", f"'{pid}' is a reserved word and cannot be a parameter id; rename it (for example 'lam' for lambda)")
+            elif pid.lower() in _SBML_RESERVED or pid in _SBML_RESERVED:
+                add("error", "RESERVED_SBML", f"parameter id '{pid}' is a constant or function name in SBML (it would be read as that constant and give silently wrong results); rename it")
         vals, missing, wm = _param_values(sheet)
         if missing:
             add("error", "VALUES_MISSING", "these parameters have no value: " + ", ".join(
@@ -243,6 +260,13 @@ def lint_sheet(sheet):
             def need_param(x, field):
                 if isinstance(x, (int, float)) and not isinstance(x, bool): return
                 if x not in pset: add("error", "UNKNOWN_PARAM", f"reaction '{rid}': {field} '{x}' is not a number or declared parameter")
+            def conc_check(pid, what):
+                if isinstance(pid, str) and pid in pars and pars[pid].get("units"):
+                    u = _norm_units(pars[pid]["units"])
+                    if u != conc:
+                        hint = (" (this looks like an association constant, 1/concentration; the formula needs the half-saturation concentration, K = 1/Ka)"
+                                if u.startswith(("1/", "/")) and u.endswith(conc) else "")
+                        P.append(Problem("error", "UNITS_MISMATCH", f"parameter '{pid}' is {what} and needs units '{conc}', got '{pars[pid]['units']}'{hint}"))
             def k_units(pid, order, what):
                 if isinstance(pid, str) and pid in pars and tunit in TIME_UNITS and pars[pid].get("units"):
                     pr = _check_k_units(pid, pars[pid]["units"], order, conc, tunit, what)
@@ -259,18 +283,21 @@ def lint_sheet(sheet):
                 ins, outs = _listify(r.get("inputs")), _listify(r.get("outputs")); need_species(ins, "input"); need_species(outs, "output")
                 try:
                     e = parse_expression(r.get("rate")); bad = e.names - spset - pset
-                    if bad: add("error", "RATE_NAMES", f"reaction '{rid}': rate uses unknown names {sorted(bad)}")
+                    if bad: add("error", "RATE_NAMES", f"reaction '{rid}': rate uses unknown names {sorted(bad)}" +
+                                (" (time-dependent rates are not supported in this version)" if "time" in bad else ""))
                 except SheetError as ex: add("error", "RATE_FORMULA", f"reaction '{rid}': {ex}")
                 if not ins and not outs: add("error", "EMPTY", f"reaction '{rid}' has no inputs and no outputs")
                 keys.setdefault(("g", tuple(sorted(ins)), tuple(sorted(outs)), str(r.get("rate"))), []).append(rid)
             elif kind == "hill":
                 reg = r.get("regulator"); need_species([reg], "regulator"); need_species(_listify(r.get("outputs")), "output")
                 for f in ("vmax", "K", "n"): need_param(r.get(f), f)
+                conc_check(r.get("K"), "a half-saturation constant (K)"); k_units(r.get("vmax"), 0, "a maximal production rate")
                 if r.get("mode", "activate") not in ("activate", "repress"): add("error", "HILL_MODE", f"reaction '{rid}': mode must be 'activate' or 'repress'")
             elif kind == "michaelis_menten":
                 need_species([r.get("substrate")], "substrate"); need_species(_listify(r.get("outputs")), "output"); need_param(r.get("Km"), "Km")
-                if r.get("vmax") is not None: need_param(r["vmax"], "vmax")
-                elif r.get("kcat") is not None and r.get("enzyme") is not None: need_param(r["kcat"], "kcat"); need_species([r["enzyme"]], "enzyme")
+                conc_check(r.get("Km"), "a Michaelis constant (Km)")
+                if r.get("vmax") is not None: need_param(r["vmax"], "vmax"); k_units(r["vmax"], 0, "a maximal rate")
+                elif r.get("kcat") is not None and r.get("enzyme") is not None: need_param(r["kcat"], "kcat"); need_species([r["enzyme"]], "enzyme"); k_units(r["kcat"], 1, "a catalytic rate")
                 else: add("error", "MM_FIELDS", f"reaction '{rid}': give 'vmax', or both 'kcat' and 'enzyme'")
             elif kind == "transport":
                 src, dst = r.get("species"), r.get("to"); need_species([src, dst], "transport")
@@ -374,6 +401,16 @@ def normalize(sheet):
             if not x["inputs"] and not x["outputs"]:
                 notes.append(f"reaction '{x['id']}' dropped: it only changes clamped species"); continue
         final.append(x)
+    if any(re.search(r"\b(min|max)\(", x["expr"] or "") for x in final):
+        warns.append("formulas use min() or max(): these are not standard SBML functions. roadrunner and bioscrape read them; other SBML tools may not.")
+    groups = {}
+    for x in final:
+        if x["kind"] == "massaction" and x["transport"] is None:
+            groups.setdefault((tuple(sorted(x["inputs"])), tuple(sorted(x["outputs"]))), []).append(x["id"])
+    for ids in groups.values():
+        if len(ids) > 1:
+            warns.append(f"reactions {ids} have the same reactants and products with separate rate constants, so their rates add up. "
+                         f"Confirm these are meant to be parallel pathways and not one reaction entered twice.")
     used = {i for x in final for i in x["inputs"] + x["outputs"]}
     for s in species:
         if s["id"] not in used and not s["clamped"]:

@@ -1,6 +1,6 @@
 # modelsheet demo for Colab: paste into ONE cell and run. All numbers are made-up demo values, not evidence.
 import subprocess, sys
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/SravanVS2006/model-sheet@v0.1.1"])
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/SravanVS2006/model-sheet@v0.1.2"])
 from modelsheet import run
 
 SHEET = {
@@ -37,4 +37,4 @@ SHEET = {
     "run": {"t_end": 400, "points": 201},
 }
 
-run(SHEET)
+results = run(SHEET)          # assigning the result keeps the notebook quiet

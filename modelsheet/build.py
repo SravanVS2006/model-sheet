@@ -8,7 +8,6 @@ write SBML, and simulate it with libRoadRunner.
 
 Nothing is added beyond the reactions in norm["reactions"]: no dilution, no hidden steps.
 """
-import re
 from collections import namedtuple
 
 import numpy as np
@@ -18,8 +17,6 @@ from .core import SheetError, parse_expression
 
 Built = namedtuple("Built", "crn species norm")
 
-_LOG = re.compile(r"\blog\(")
-
 
 def sbml_species_id(sp):
     """sp: one entry of norm['species'] -> the id bioCRNpyler/SBML gives it: <id>_<compartment>."""
@@ -28,14 +25,15 @@ def sbml_species_id(sp):
 
 def _reaction_key(r):
     kind = r["kind"]
-    rate = ("k", float(r["k"])) if kind == "massaction" else ("e", r["expr"])
+    rate = ("k", r.get("k_name") or float(r["k"])) if kind == "massaction" else ("e", r["expr"])   # same parameter NAME = same reaction
     return (kind, tuple(sorted(r["inputs"])), tuple(sorted(r["outputs"])), rate)
 
 
 def _sbml_formula(expr_obj, rename):
     """Formula text for SBML. Species ids are renamed to full names (AST-based, so 'A' never hits 'AB').
-    SBML level-3 text reads log() as base 10, but the sheet's log is natural: write ln() instead."""
-    return _LOG.sub("ln(", expr_obj.to_text(rename))
+    SBML level-3 text reads log() as base 10, but the sheet's log is natural: write ln() instead.
+    bioscrape cannot read tanh: it is written as the equivalent exponential formula (see Expr.to_text)."""
+    return expr_obj.to_text(rename, sbml=True)
 
 
 def build_model(norm):
