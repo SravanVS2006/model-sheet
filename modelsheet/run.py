@@ -52,5 +52,9 @@ def run(sheet, outdir=".", download=True, show_table=True):
         try:
             from google.colab import files as _f
             for f in files: _f.download(f)
-        except ImportError: pass
+        except ImportError:
+            pass                                    # not in Colab
+        except Exception as e:                      # in Colab but not in a notebook cell (e.g. run as a file): never crash here
+            print(f"(automatic download skipped: {type(e).__name__}. The files are in folder '{os.path.abspath(outdir)}'; "
+                  f"use the Files panel on the left, or paste the script into a notebook cell.)")
     return {"norm": norm, "times": times, "data": data, "results": results, "files": files}
