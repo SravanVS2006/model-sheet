@@ -96,6 +96,7 @@ class Expr:
         def em(n):
             if isinstance(n, ast.Constant): return repr(n.value)
             if isinstance(n, ast.Name): return rename.get(n.id, n.id)
+            if isinstance(n, ast.Compare): raise SheetError("a comparison cannot be written as a rate formula")
             if isinstance(n, ast.UnaryOp): return f"({'-' if isinstance(n.op, ast.USub) else '+'}{em(n.operand)})"
             if isinstance(n, ast.BinOp):
                 op = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.Pow: "^"}[type(n.op)]
@@ -130,7 +131,7 @@ def parse_expression(text, allow_compare=False, _max_len=MAX_FORMULA_LEN):
             names.add(n.id)
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ALLOWED_FUNCS and not n.keywords:
             ar = ALLOWED_FUNCS[n.func.id][1]
-            if (ar is not None and len(n.args) != ar) or not n.args:
+            if (ar is not None and len(n.args) != ar) or not n.args or (ar is None and len(n.args) < 2):
                 raise SheetError(f"function {n.func.id}() has the wrong number of arguments (formula '{text}')")
             for a in n.args: chk(a)
         else:
@@ -292,6 +293,7 @@ def _param_values(sheet):
             except SheetError:
                 continue
         if not progressed: break
+    if demo: wm = True          # demo mode is always watermarked, even if every value was typed in
     return vals, missing + list(pending), wm
 
 def observable_series(norm, times, data):
@@ -330,6 +332,7 @@ def lint_sheet(sheet):
         if not comps: add("error", "NO_COMPARTMENT", "at least one compartment is required")
         for cn, c in comps.items():
             if not _ID.match(str(cn)) or "_" in str(cn): add("error", "COMP_NAME", f"compartment name '{cn}' must be letters/digits only")
+            if str(cn).lower() == "default": add("error", "COMP_NAME", "a compartment may not be called 'default' (bioCRNpyler treats that name specially and the species names would not match)")
             if not (c.get("volume", 1.0) > 0 and c.get("count", 1) > 0): add("error", "COMP_SIZE", f"compartment '{cn}': volume and count must be > 0")
         sp = sheet.get("species") or []
         ids = [s.get("id") for s in sp]
@@ -337,6 +340,8 @@ def lint_sheet(sheet):
             i = s.get("id")
             if not isinstance(i, str) or not _ID.match(i): add("error", "SPECIES_ID", f"species id {i!r} is not a valid name"); continue
             if i == "time": add("error", "SPECIES_TIME", "a species may not be called 'time' (collides with the SBML time symbol)")
+            if isinstance(s.get("compartment"), str) and ("_" + s["compartment"]) in i:
+                add("error", "SPECIES_NAME", f"species id '{i}' contains '_{s['compartment']}' (underscore plus its own compartment name): bioCRNpyler would rename it and the run would fail. Rename it, for example '{i.replace('_' + s['compartment'], '_x')}'")
             if i in _PY_RESERVED: add("error", "RESERVED_WORD", f"'{i}' is a reserved word and cannot be a species id; rename it (for example '{i}_x')")
             if i in ALLOWED_FUNCS: add("error", "SPECIES_FUNC", f"species id '{i}' is a function name")
             if s.get("compartment") not in comps: add("error", "SPECIES_COMP", f"species '{i}' is in unknown compartment {s.get('compartment')!r}")
@@ -374,7 +379,15 @@ def lint_sheet(sheet):
         macros, merrs = _macro_table(sheet)
         for m in merrs: add("error", "MACRO", m)
         used = _used_params(sheet, macros)
-        miss_used = [m for m in missing if m in used]; miss_unused = [m for m in missing if m not in used]
+        broken = set()
+        for pid in derived:
+            if pid in missing and pid in used:
+                try:
+                    e = parse_expression(pars[pid]["value"])
+                    if e.names <= set(vals): e.evaluate(vals)
+                except SheetError as ex:
+                    add("error", "DERIVED_FORMULA", f"parameter '{pid}' cannot be computed: {ex}"); broken.add(pid)
+        miss_used = [m for m in missing if m in used and m not in broken]; miss_unused = [m for m in missing if m not in used]
         if miss_used:
             add("error", "VALUES_MISSING", "these parameters have no value: " + ", ".join(
                 f"{m} [{pars[m].get('units', '?')}]" + (" (derived: needs other values)" if isinstance(pars[m].get("value"), str) else "") for m in miss_used) +
@@ -401,6 +414,9 @@ def lint_sheet(sheet):
                 try:
                     e = parse_expression(ic); bad = e.names - pset
                     if bad: add("error", "IC_NAMES", f"species '{s['id']}' ic uses unknown names {sorted(bad)} (only parameters allowed)")
+                    elif e.names <= set(vals):
+                        v_ = e.evaluate(vals)
+                        if v_ < 0: add("error", "IC_VALUE", f"species '{s['id']}' ic formula gives a negative value ({v_:g})")
                 except SheetError as ex: add("error", "IC_FORMULA", str(ex))
             elif ic is not None and (isinstance(ic, bool) or not isinstance(ic, (int, float)) or ic < 0):
                 add("error", "IC_VALUE", f"species '{s['id']}' ic must be a number >= 0 or a formula")
@@ -436,6 +452,8 @@ def lint_sheet(sheet):
                 add("error", "KIND", f"reaction '{rid}': unknown kind {kind!r}"); continue
             w = r.get("when")
             if w and w.get("variant") not in (sheet.get("variants") or {}): add("error", "WHEN", f"reaction '{rid}': 'when' names an unknown variant")
+            elif w and w.get("is") not in (sheet.get("variants") or {}).get(w.get("variant"), {}).get("options", []):
+                add("error", "WHEN_OPTION", f"reaction '{rid}': when.is '{w.get('is')}' is not one of the options of variant '{w.get('variant')}' ({(sheet.get('variants') or {}).get(w.get('variant'), {}).get('options')}); the reaction would silently never be used")
             def need_species(lst, field):
                 for x in lst:
                     if x not in spset: add("error", "UNKNOWN_SPECIES", f"reaction '{rid}': {field} species '{x}' is not declared")
@@ -449,11 +467,15 @@ def lint_sheet(sheet):
                         hint = (" (this looks like an association constant, 1/concentration; the formula needs the half-saturation concentration, K = 1/Ka)"
                                 if u.startswith(("1/", "/")) and u.endswith(conc) else "")
                         P.append(Problem("error", "UNITS_MISMATCH", f"parameter '{pid}' is {what} and needs units '{conc}', got '{pars[pid]['units']}'{hint}"))
+            def nonneg(x, field):
+                v_ = x if (isinstance(x, (int, float)) and not isinstance(x, bool)) else (vals.get(x) if isinstance(x, str) else None)
+                if v_ is not None and v_ < 0: add("error", "K_NEGATIVE", f"reaction '{rid}': {field} is negative ({x!r}); rate constants, K, Km, vmax, kcat and n must be zero or positive")
+            for f_ in ("k", "k_reverse", "vmax", "kcat", "K", "Km", "n"):
+                if r.get(f_) is not None: nonneg(r[f_], f_)
             def k_units(pid, order, what):
                 if isinstance(pid, str) and pid in pars and tunit in TIME_UNITS and pars[pid].get("units") and meta.get("unit_check", "strict") != "off":
                     pr = _check_k_units(pid, pars[pid]["units"], order, conc, tunit, what)
                     if pr: P.append(pr)
-                if isinstance(pid, str) and pid in vals and vals[pid] < 0: add("error", "K_NEGATIVE", f"reaction '{rid}': '{pid}' is negative")
             if kind == "massaction":
                 ins, outs = st("inputs"), st("outputs"); need_species(ins, "input"); need_species(outs, "output")
                 need_param(r.get("k"), "k"); k_units(r.get("k"), len(ins), f"a {len(ins)}-reactant mass-action step")

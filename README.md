@@ -7,7 +7,7 @@ Write a biological model as a plain **model sheet** (a Python dict). `modelsheet
 ## Quick start (Google Colab, one cell)
 ```python
 import subprocess, sys
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/SravanVS2006/model-sheet@v0.1.3"])
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/SravanVS2006/model-sheet@v0.1.4"])
 from modelsheet import run
 run(SHEET)          # SHEET: see examples/colab_two_part_demo.py
 ```
@@ -33,4 +33,4 @@ Validated on Python 3.12 and 3.13 with biocrnpyler 1.3.4, libroadrunner 2.12.0, 
 Cite the exact release tag (e.g. `v0.1.0`) in a methods section.
 
 ## Tests
-`python tests/test_core.py`, `test_build.py`, `test_checks.py`, `test_release.py`, `test_v013.py` (run after `pip install .`).
+`python tests/test_core.py`, `test_build.py`, `test_checks.py`, `test_release.py`, `test_v013.py`, `test_v014.py` (run after `pip install .`).

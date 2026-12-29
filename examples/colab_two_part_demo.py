@@ -1,6 +1,6 @@
 # modelsheet demo for Colab: paste into ONE cell and run. All numbers are made-up demo values, not evidence.
 import subprocess, sys
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/SravanVS2006/model-sheet@v0.1.3"])
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "git+https://github.com/SravanVS2006/model-sheet@v0.1.4"])
 from modelsheet import run
 
 SHEET = {
